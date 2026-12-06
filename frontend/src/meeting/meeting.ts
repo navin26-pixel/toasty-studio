@@ -12,6 +12,7 @@ import { createWorkspace } from "../producer/workspace";
 import { createViewMenu, type View } from "../producer/view-switch";
 import { openAssignDialog } from "../producer/assign-dialog";
 import { createMoxiePanel } from "../moxie/panel";
+import { connectMoxie } from "../moxie/moxie-service";
 import { createSettings } from "../settings/settings";
 
 type Remote = { pc: RTCPeerConnection; queue: Promise<void> };
@@ -42,6 +43,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
 
   const socket = new MeetingSocket(roomId, name, onMessage, onStatus);
   const send = (m: object) => socket.send(m);
+  const moxie = connectMoxie(send);
   const host = hostActions(send);
   const controls = buildControls($("controls"));
   /** Real authority comes from the server's role. Only the host has it. */
@@ -290,6 +292,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
   function onEsc(e: KeyboardEvent) { if (e.key === "Escape") closeMoreMenu(); }
 
   function onMessage(m: any) {
+    if (moxie.handle(m)) return;
     switch (m.type) {
       case "welcome": {
         myId = m.id;
@@ -523,6 +526,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
   }
 
   function leave() {
+    moxie.dispose();
     socket.close();
     cleanup();
     location.href = `/r/${roomId}`;

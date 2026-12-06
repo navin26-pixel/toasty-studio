@@ -1,4 +1,4 @@
-import "@fontsource-variable/inter";
+﻿import "@fontsource-variable/inter";
 import "./styles/theme.css";
 import "./styles/app.css";
 import "./styles/components.css";
