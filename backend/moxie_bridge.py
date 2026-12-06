@@ -35,13 +35,28 @@ def _config() -> tuple[str, str]:
     return url, token
 
 
+MAX_CONTEXT_CHARS = 1900  # Moxie clips previous_context at 2000 chars and keeps the START, so send only the newest turns that fit
+
+
+MAX_CONTEXT_CHARS = 1900  # Moxie clips previous_context at 2000 chars and keeps the START, so send only the newest turns that fit
+
+
 def _render_turns(turns: list[dict[str, Any]]) -> str:
-    lines = []
-    for turn in turns[-MAX_TURNS:]:
-        text = str(turn.get("text", ""))[:MAX_TURN_CHARS]
-        if text:
-            lines.append(f"{turn.get('role', 'host')}: {text}")
-    return "\n".join(lines)
+    picked: list[str] = []
+    used = 0
+    for turn in reversed(turns[-MAX_TURNS:]):
+        text = str(turn.get("text", "")).strip()
+        if not text:
+            continue
+        line = f"{turn.get('role', 'host')}: {text}"
+        cost = len(line) + (1 if picked else 0)
+        if used + cost > MAX_CONTEXT_CHARS:
+            if not picked:
+                picked.append(line[-MAX_CONTEXT_CHARS:])
+            break
+        picked.append(line)
+        used += cost
+    return "\n".join(reversed(picked))
 
 
 def _consent_for_private_chat() -> dict[str, bool]:

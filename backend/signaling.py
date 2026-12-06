@@ -5,7 +5,7 @@ import uuid
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import config, host, store
+from . import config, host, moxie_channel, store
 from .rooms import Peer, get_room
 
 
@@ -83,6 +83,8 @@ async def room_socket(ws: WebSocket, room_id: str, name: str, token: str, cid: s
                     await room.send(target, {"type": "signal", "from": peer_id, "data": msg.get("data")})
             elif kind == "host":
                 await host.handle(room, peer, msg)
+            elif kind == "moxie":
+                await moxie_channel.handle(room, room_id, peer, msg)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:

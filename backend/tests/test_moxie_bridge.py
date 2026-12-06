@@ -69,3 +69,17 @@ def test_missing_token_fails_closed(monkeypatch):
     with pytest.raises(bridge.MoxieBridgeError) as e:
         run()
     assert e.value.code == "not_configured"
+
+
+def test_context_keeps_newest_turns_within_moxie_clip_limit():
+    turns = [{"role": "host", "text": f"turn {i} " + "x" * 300} for i in range(30)]
+    rendered = bridge._render_turns(turns)
+    assert len(rendered) <= bridge.MAX_CONTEXT_CHARS
+    assert "turn 29" in rendered and "turn 0 " not in rendered
+
+
+def test_context_keeps_newest_turns_within_moxie_clip_limit():
+    turns = [{"role": "host", "text": f"turn {i} " + "x" * 300} for i in range(30)]
+    rendered = bridge._render_turns(turns)
+    assert len(rendered) <= bridge.MAX_CONTEXT_CHARS
+    assert "turn 29" in rendered and "turn 0 " not in rendered
