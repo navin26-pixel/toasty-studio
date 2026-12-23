@@ -1,27 +1,30 @@
 :root {
   color-scheme: dark;
 
-  /* Dark surfaces always carry bright text. Bright surfaces always carry black text. */
-  --bg: #000000;
-  --bg-2: #0a0a0a;
-  --panel: #111111;
-  --surface-2: #171717;
-  --surface-3: #212121;
-  --line: #4a4a4a;
-  --line-soft: #262626;
+  /* Toasty palette: warm graphite room, toast orange for actions, red only for recording and destructive. */
+  --bg: #141210;
+  --bg-2: #1b1815;
+  --panel: #23201c;
+  --surface-2: #2a2621;
+  --surface-3: #332e28;
+  --line: #4d453c;
+  --line-soft: #302b25;
 
-  --text: #ffffff;
-  --text-2: #ececec;
-  --muted: #b4b4b4;
-  --on-light: #000000;
+  --text: #f7f2eb;
+  --text-2: #e6ded3;
+  --muted: #b5a999;
+  --on-light: #1c1206;
 
-  --brand: #e5252a;
-  --brand-2: #f2600c;
-  --danger: #ff5a5a;
-  --danger-bg: #e5252a;
-  --danger-strong: #c01d22;
-  --danger-soft: rgba(229, 37, 42, 0.16);
-  --success: #3ddc84;
+  --brand: #f29a38;
+  --brand-2: #ffb15c;
+  --brand-soft: rgba(242, 154, 56, 0.18);
+  --danger: #ff857c;
+  --danger-bg: #d0342e;
+  --danger-strong: #ad2823;
+  --danger-soft: rgba(208, 52, 46, 0.18);
+  --rec: #d0342e;
+  --warn: #f2cc4c;
+  --success: #62c98c;
   --moxie-a: #6366f1;
   --moxie-b: #a855f7;
 

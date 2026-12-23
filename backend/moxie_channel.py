@@ -13,6 +13,7 @@ import uuid
 from collections import OrderedDict
 from typing import Any
 
+from . import security
 from .moxie_bridge import MoxieBridgeError, handle_host_instruction, moxie_status
 
 AUTHORIZED_ROLES = {"host", "producer"}
@@ -163,6 +164,13 @@ async def handle(room: Any, room_id: str, peer: Any, msg: dict[str, Any]) -> Non
         from . import store as _store
         return await _send(room, peer, {"type": "moxie", "event": "observations",
                                         "observations": _store.list_observations(room_id)})
+    if action in ("ask", "observe") and not security.allow(f"moxie:{room_id}", 15, 60):
+        if action == "observe":
+            return await _send(room, peer, {"type": "moxie", "event": "observation-error",
+                                            "code": "rate_limited", "message": "Too many Moxie requests. Wait a minute."})
+        mid = msg.get("id")
+        return await _error(room, peer, "rate_limited", "Too many Moxie requests. Wait a minute.",
+                            mid if isinstance(mid, str) else None)
     if action == "observe":
         task = asyncio.create_task(_observe(room, room_id, peer))
         _tasks.add(task)

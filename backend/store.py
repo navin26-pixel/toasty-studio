@@ -187,6 +187,9 @@ def backup() -> Path:
             _db.backup(dst)
         finally:
             dst.close()
+    # keep the newest 48 (one day at one backup every 30 minutes)
+    for old in sorted(DB_PATH.parent.glob(f"{DB_PATH.stem}.*.bak"))[:-48]:
+        old.unlink(missing_ok=True)
     return target
 
 

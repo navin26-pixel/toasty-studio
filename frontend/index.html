@@ -5,22 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Toasty Media</title>
   <style>
-    #recordingBadge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: rgba(229,37,42,0.15); border: 1px solid rgba(229,37,42,0.4); border-radius: 12px; font-size: 12px; font-weight: 600; color: #e5252a; margin-left: 8px; }
+    #recordingBadge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: var(--danger-soft); border: 1px solid var(--rec); border-radius: 12px; font-size: 12px; font-weight: 600; color: var(--danger); margin-left: 8px; }
     #recordingBadge[hidden] { display: none; }
-    #recordingBadge .rec-dot { width: 8px; height: 8px; background: #e5252a; border-radius: 50%; animation: rec-pulse 1.2s ease-in-out infinite; }
+    #recordingBadge .rec-dot { width: 8px; height: 8px; background: var(--rec); border-radius: 50%; animation: rec-pulse 1.2s ease-in-out infinite; }
     @keyframes rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
     #recordingBadge .rec-label { letter-spacing: 0.5px; }
     #recordingBadge .rec-time { font-variant-numeric: tabular-nums; }
-    .ctl.recording { background: #e5252a !important; color: #fff !important; border-color: #e5252a !important; }
+    .ctl.recording { background: var(--rec) !important; color: #fff !important; border-color: var(--rec) !important; }
   </style>
   <style>
     #history { margin-top: 28px; text-align: left; min-width: 320px; max-width: 500px; }
-    #history h2 { font-size: 13px; letter-spacing: 0.6px; text-transform: uppercase; color: #888; margin: 0 0 10px 0; }
+    #history h2 { font-size: 13px; letter-spacing: 0.6px; color: var(--text-2); margin: 0 0 10px 0; }
     .history-list { list-style: none; padding: 0; margin: 0; }
-    .history-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 8px; background: rgba(255,255,255,0.04); margin-bottom: 6px; }
+    .history-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 8px; background: var(--panel); margin-bottom: 6px; }
     .history-meta { display: flex; flex-direction: column; min-width: 0; text-align: left; }
     .history-title { font-size: 13px; color: inherit; }
-    .history-sub { font-size: 12px; color: #888; }
+    .history-sub { font-size: 12px; color: var(--muted); }
     .history-download { flex-shrink: 0; }
     #endedRecordings { margin: 12px 0; text-align: left; }
     #endedRecordings .history-list { text-align: left; }
@@ -35,6 +35,7 @@
     <h1>Start a meeting</h1>
     <p class="muted">Enter your name and create a room. Share the link with your guests.</p>
     <input id="homeName" placeholder="Your name" maxlength="40" autocomplete="name" />
+    <input id="inviteCode" type="password" placeholder="Invite code" aria-label="Invite code" autocomplete="off" hidden />
     <button id="create" class="ctl primary">Start meeting</button>
     <p id="homeError" class="error" role="alert"></p>
     <section id="history" hidden>

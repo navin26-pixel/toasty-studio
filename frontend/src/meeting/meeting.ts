@@ -152,14 +152,44 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
   async function attemptUploadRecording(blob: Blob) {
     const token = getHostToken();
     if (!token) { toast("Cannot upload: host token missing.", "error"); return; }
-    try {
-      await uploadRecording(roomId, blob, token);
-      pendingRecordingBlob = null;
-      toast("Recording saved.", "success");
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Upload failed";
-      toast("Upload failed: " + msg + " — click Stop again to retry.", "error");
+    let reason = "";
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await uploadRecording(roomId, blob, token);
+        pendingRecordingBlob = null;
+        toast("Recording saved.", "success");
+        return;
+      } catch (e) {
+        reason = e instanceof Error ? e.message : "unknown error";
+        if (attempt < 3) await new Promise((done) => setTimeout(done, attempt * 2000));
+      }
     }
+    saveLocalCopy(blob);
+    pendingRecordingBlob = null;
+    toast(`Upload failed (${reason}). A copy was saved to your downloads.`, "error");
+  }
+
+  /** Last resort so a finished recording is never thrown away. */
+  function saveLocalCopy(blob: Blob) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `toasty-${roomId}-${Date.now()}.${blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  }
+
+  /** Warn before a refresh or tab close would discard audio that only exists in this tab. */
+  function warnUnsaved(e: BeforeUnloadEvent) {
+    if (recorder?.state === "recording" || recorder?.state === "stopping" || pendingRecordingBlob) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  }
+  window.addEventListener("beforeunload", warnUnsaved);
+
+  async function endForEveryone() {
+    if (recorder && recorder.state === "recording") await stopRecording();
+    host.end();
   }
 
   // Messages between people, carried by the existing signal relay
@@ -292,6 +322,8 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
     viewMenu.el.hidden = !isHost();
     controls.more.hidden = !isHost();
     controls.record.hidden = !isHost();
+    controls.moxie.hidden = myRole() === "guest";
+    if (controls.moxie.hidden && dock === "moxie") setDock(null);
     $("inviteBtn").hidden = myRole() === "guest";
   }
 
@@ -363,9 +395,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
           confirmLabel: "End meeting",
           danger: true,
         }).then(async (ok) => {
-          if (!ok) return;
-          if (recorder && recorder.state === "recording") { try { await stopRecording(); } catch {} }
-          host.end();
+          if (ok) await endForEveryone();
         });
       }, true),
     );
@@ -405,6 +435,11 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
           createPeer(p, true);
         }
         announce();
+        // the server forgets REC state when the host's socket drops; tell it we are still recording
+        if (recorder && recorder.state === "recording") {
+          send({ type: "recording", action: "start" });
+          controls.setRecording(true);
+        }
         if (speakingNow) send({ type: "speaking", active: true });
         setStatus(m.peers.length ? "" : "Waiting for others. Use the add-person icon to share the link.");
         if (m.recording && m.recording.active) {
@@ -659,6 +694,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
 
   function cleanup() {
     closed = true;
+    window.removeEventListener("beforeunload", warnUnsaved);
     if (recorder && recorder.state === "recording") { try { recorder.dispose(); } catch {} }
     if (mixer) { try { mixer.close(); } catch {} mixer = null; }
     workspace.destroy();
@@ -705,7 +741,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
     if (isHost()) {
       const choice = await askLeave();
       if (choice === "cancel") return;
-      if (choice === "end") return host.end();
+      if (choice === "end") return endForEveryone();
     }
     await leave();
   };

@@ -17,16 +17,20 @@ function show(view: "home" | "lobby" | "room") {
 function initHome() {
   show("home");
   $<HTMLInputElement>("homeName").value = savedName();
+  const invite = $<HTMLInputElement>("inviteCode");
+  void getConfig().then((c) => { invite.hidden = !c.inviteRequired; }, () => {});
   $("create").onclick = async () => {
     const name = $<HTMLInputElement>("homeName").value.trim();
     if (!name) return void ($("homeError").textContent = "Enter your name to start.");
     localStorage.setItem("toasty:name", name);
     try {
-      const { roomId: id, hostToken } = await createMeeting();
+      const { roomId: id, hostToken } = await createMeeting(invite.value.trim());
       localStorage.setItem(hostTokenKey(id), hostToken);
       location.href = `/r/${id}`;
-    } catch {
-      $("homeError").textContent = "Could not reach the server. Check your connection and try again.";
+    } catch (e) {
+      $("homeError").textContent = e instanceof TypeError
+        ? "Could not reach the server. Check your connection and try again."
+        : (e as Error).message;
     }
   };
 }

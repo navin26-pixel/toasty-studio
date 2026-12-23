@@ -1,10 +1,16 @@
-export type Config = { iceServers: RTCIceServer[]; maxPeers: number };
+export type Config = { iceServers: RTCIceServer[]; maxPeers: number; inviteRequired?: boolean };
 
 export const hostTokenKey = (roomId: string) => `toasty:host:${roomId}`;
 
-export async function createMeeting(): Promise<{ roomId: string; hostToken: string }> {
-  const res = await fetch("/api/rooms", { method: "POST" });
-  if (!res.ok) throw new Error("Could not create the meeting.");
+export async function createMeeting(inviteCode = ""): Promise<{ roomId: string; hostToken: string }> {
+  const res = await fetch("/api/rooms", {
+    method: "POST",
+    headers: inviteCode ? { "X-Invite-Code": inviteCode } : {},
+  });
+  if (!res.ok) {
+    const detail = await res.json().then((j) => j.detail, () => "");
+    throw new Error(detail || "Could not create the meeting.");
+  }
   return res.json();
 }
 

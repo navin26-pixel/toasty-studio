@@ -8,11 +8,11 @@ import asyncio
 import secrets
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, UploadFile, File, Query, HTTPException
+from fastapi import Depends, FastAPI, WebSocket, UploadFile, File, Query, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, rooms, signaling, store
+from . import config, rooms, security, signaling, store
 
 
 @asynccontextmanager
@@ -28,6 +28,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="Toasty Studio", lifespan=lifespan)
 store.init()
+security.install_log_redaction()
 
 
 @app.get("/api/health")
@@ -37,10 +38,11 @@ def health():
 
 @app.get("/api/config")
 def get_config():
-    return {"iceServers": config.ice_servers(), "maxPeers": config.MAX_PEERS}
+    return {"iceServers": config.ice_servers(), "maxPeers": config.MAX_PEERS,
+            "inviteRequired": bool(security.invite_code())}
 
 
-@app.post("/api/rooms")
+@app.post("/api/rooms", dependencies=[Depends(security.require_invite)])
 def create_room():
     room_id = secrets.token_urlsafe(6).replace("_", "x").replace("-", "y")
     host_token = secrets.token_urlsafe(16)
