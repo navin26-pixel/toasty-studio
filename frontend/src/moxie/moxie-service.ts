@@ -37,6 +37,7 @@ export function connectMoxie(send: (m: object) => void) {
   return {
     handle(msg: any): boolean {
       if (!msg || msg.type !== "moxie") return false;
+      if (msg.event === "observation" || msg.event === "observations" || msg.event === "observation-error") return false;
       switch (msg.event) {
         case "message": if (msg.message) each((l) => l.message?.(msg.message as MoxieMsg)); break;
         case "history": each((l) => l.history?.(Array.isArray(msg.messages) ? (msg.messages as MoxieMsg[]) : [])); break;

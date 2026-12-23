@@ -14,6 +14,8 @@ import { openAssignDialog } from "../producer/assign-dialog";
 import { createMoxiePanel } from "../moxie/panel";
 import { connectMoxie } from "../moxie/moxie-service";
 import { createSettings } from "../settings/settings";
+import { createRecorder, createAudioMixer, type RecorderHandle, type AudioMixerHandle } from "../media/recorder";
+import { uploadRecording, hostTokenKey } from "../services/api";
 
 type Remote = { pc: RTCPeerConnection; queue: Promise<void> };
 type Dock = "people" | "moxie" | null;
@@ -40,43 +42,141 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
   let socketState: SocketStatus = "reconnecting";
   let stopSpeaking: () => void = () => {};
   const startedAt = Date.now();
+  let recorder: RecorderHandle | null = null;
+  let mixer: AudioMixerHandle | null = null;
+  let mixerPoll: number | null = null;
+  let recordingStartedAt: number | null = null;
+  let recordingBadgeTimer: number | null = null;
+  let pendingRecordingBlob: Blob | null = null;
 
   const socket = new MeetingSocket(roomId, name, onMessage, onStatus);
   const send = (m: object) => socket.send(m);
   const moxie = connectMoxie(send);
   const host = hostActions(send);
   const controls = buildControls($("controls"));
+  controls.record.onclick = () => {
+    if (!isHost()) return;
+    if (recorder && recorder.state === "recording") void stopRecording();
+    else void startRecording();
+  };
   /** Real authority comes from the server's role. Only the host has it. */
   const isHost = () => parseRole(people.get(myId)?.role) === "host";
-  const roleOf = (id: string): Role => (parseRole(people.get(id)?.role) === "host" ? "host" : producers.has(id) ? "producer" : "guest");
+  const roleOf = (id: string): Role => {
+    const p = people.get(id) as any;
+    if (parseRole(p?.role) === "host") return "host";
+    if (p?.producer === true || p?.role === "producer") return "producer";
+    return "guest";
+  };
   const myRole = () => roleOf(myId);
   const mode = () => (myRole() === "host" ? view : myRole());
   const audio = () => cam.getAudioTracks()[0];
   const video = () => cam.getVideoTracks()[0];
   const inviteUrl = () => `${location.origin}/r/${roomId}`;
 
-  const workspace = createWorkspace($("panel"), { roomId, startedAt, onChat: sendChat });
+  const workspace = createWorkspace($("panel"), { roomId, startedAt, onChat: sendChat, onProdchat: sendProdChat, onObserve: () => send({ type: "moxie", action: "observe" }) });
   $("panel").classList.add("workspace");
 
   function setStatus(text: string) { $("status").textContent = text; }
   function announce() { send({ type: "state", mic: audio().enabled, cam: video().enabled, sharing: !!screen }); }
 
+  function getHostToken(): string { return localStorage.getItem(hostTokenKey(roomId)) ?? ""; }
+
+  function updateRecordingBadge(active: boolean, startedAtMs: number | null) {
+    if (recordingBadgeTimer) { clearInterval(recordingBadgeTimer); recordingBadgeTimer = null; }
+    const badge = el("recordingBadge"); const timeEl = el("recordingTime");
+    if (!badge || !timeEl) return;
+    if (!active) { badge.hidden = true; return; }
+    badge.hidden = false;
+    const start = startedAtMs ?? Date.now();
+    const tick = () => {
+      const s = Math.floor((Date.now() - start) / 1000);
+      const mm = Math.floor(s / 60); const hh = Math.floor(mm / 60);
+      const two = (n: number) => String(n).padStart(2, "0");
+      timeEl.textContent = hh > 0 ? `${hh}:${two(mm % 60)}:${two(s % 60)}` : `${mm}:${two(s % 60)}`;
+    };
+    tick();
+    recordingBadgeTimer = window.setInterval(tick, 1000);
+  }
+
+  function syncMixerTracks() {
+    if (!mixer) return;
+    for (const t of cam.getAudioTracks()) { if (t.readyState === "live") mixer.addTrack(`self:${t.id}`, t); }
+    for (const [id, remote] of remotes) {
+      for (const receiver of remote.pc.getReceivers()) {
+        const t = receiver.track;
+        if (t && t.kind === "audio" && t.readyState !== "ended") mixer.addTrack(`remote:${id}:${t.id}`, t);
+      }
+    }
+  }
+
+  async function startRecording() {
+    if (!isHost()) { toast("Only the host can record.", "error"); return; }
+    if (recorder && recorder.state === "recording") return;
+    if (!mixer) mixer = createAudioMixer();
+    await mixer.resume();
+    syncMixerTracks();
+    if (!mixerPoll) mixerPoll = window.setInterval(syncMixerTracks, 500);
+    recorder = createRecorder();
+    recorder.onError((msg) => {
+      toast("Recording error: " + msg, "error");
+      controls.setRecording(false);
+      updateRecordingBadge(false, null);
+      if (mixerPoll) { clearInterval(mixerPoll); mixerPoll = null; }
+      send({ type: "recording", action: "stop" });
+      recorder = null;
+    });
+    recorder.start(mixer.stream);
+    updateRecordingBadge(true, recorder.startedAt ?? Date.now());
+    controls.setRecording(true);
+    send({ type: "recording", action: "start" });
+  }
+
+  async function stopRecording() {
+    if (!recorder || recorder.state !== "recording") {
+      send({ type: "recording", action: "stop" });
+      return;
+    }
+    try {
+      const blob = await recorder.stop();
+      pendingRecordingBlob = blob;
+      if (mixerPoll) { clearInterval(mixerPoll); mixerPoll = null; }
+      updateRecordingBadge(false, null);
+      controls.setRecording(false);
+      send({ type: "recording", action: "stop" });
+      await attemptUploadRecording(blob);
+    } catch (e) {
+      toast("Could not stop recording: " + (e instanceof Error ? e.message : "unknown"), "error");
+    }
+  }
+
+  async function attemptUploadRecording(blob: Blob) {
+    const token = getHostToken();
+    if (!token) { toast("Cannot upload: host token missing.", "error"); return; }
+    try {
+      await uploadRecording(roomId, blob, token);
+      pendingRecordingBlob = null;
+      toast("Recording saved.", "success");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Upload failed";
+      toast("Upload failed: " + msg + " — click Stop again to retry.", "error");
+    }
+  }
+
   // Messages between people, carried by the existing signal relay
   function relay(to: string, m: Relay) { send({ type: "signal", to, data: wrap(m) }); }
   function relayAll(m: Relay) { for (const id of people.keys()) if (id !== myId) relay(id, m); }
-  function shareProducers(to?: string) {
-    if (!isHost()) return;
-    const m: Relay = { t: "producers", ids: [...producers] };
-    if (to) relay(to, m); else relayAll(m);
-  }
+  function shareProducers(_to?: string) { /* server drives producer state now */ }
 
   function setProducer(id: string, on: boolean) {
     if (!isHost()) return;
-    if (on) producers.add(id); else producers.delete(id);
-    shareProducers();
-    refresh();
-    const who = people.get(id)?.name ?? "Participant";
-    toast(on ? `${who} is now a producer.` : `${who} is no longer a producer.`, "success");
+    // Server is authoritative — it broadcasts role back, UI updates from {type:"role"}
+    send({ type: "host", action: "set-producer", target: id, value: on });
+  }
+
+  function sendProdChat(text: string) {
+    const t = text.trim().slice(0, 1000);
+    if (!t) return;
+    send({ type: "prodchat", text: t });
   }
 
   function sendChat(text: string) {
@@ -90,14 +190,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
     const sender = people.get(from);
     if (!sender) return;
     const fromHost = parseRole(sender.role) === "host";
-    if (m.t === "producers") {
-      if (!fromHost || isHost()) return;
-      const before = myRole();
-      producers.clear();
-      m.ids.forEach((i) => producers.add(i));
-      if (before !== myRole()) toast(myRole() === "producer" ? "You are now a producer." : "You are no longer a producer.", "success");
-      refresh();
-    } else if (m.t === "mute") {
+    if (m.t === "producers") { /* dead: server drives producer state */ } else if (m.t === "mute") {
       if (!fromHost && !producers.has(from)) return;
       setMic(false);
       toast(`${sender.name} asked you to mute.`);
@@ -170,7 +263,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
 
   function actionsFor(): PanelActions | null {
     if (isHost()) return { mute: host.mute, allowShare: host.allowShare, remove: host.remove, setProducer };
-    if (myRole() === "producer") return { mute: (id) => { relay(id, { t: "mute" }); toast("Asked them to mute."); } };
+    if (myRole() === "producer") return { mute: (id) => { send({ type: "producer", action: "mute", target: id }); toast("Asked them to mute."); } };
     return null;
   }
 
@@ -183,7 +276,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
     },
     onAssign: () => openAssignDialog({
       people: () => [...people.values()].filter((p) => p.id !== myId && parseRole(p.role) !== "host"),
-      isProducer: (id) => producers.has(id),
+      isProducer: (id) => Boolean((people.get(id) as any)?.producer),
       setProducer,
     }),
   });
@@ -198,6 +291,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
     updateRoleChip();
     viewMenu.el.hidden = !isHost();
     controls.more.hidden = !isHost();
+    controls.record.hidden = !isHost();
     $("inviteBtn").hidden = myRole() === "guest";
   }
 
@@ -268,7 +362,11 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
           message: "Everyone will be disconnected and the meeting will close. This cannot be undone.",
           confirmLabel: "End meeting",
           danger: true,
-        }).then((ok) => { if (ok) host.end(); });
+        }).then(async (ok) => {
+          if (!ok) return;
+          if (recorder && recorder.state === "recording") { try { await stopRecording(); } catch {} }
+          host.end();
+        });
       }, true),
     );
 
@@ -298,6 +396,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
         myId = m.id;
         people.clear();
         producers.clear();
+        if (Array.isArray(m.producers)) for (const pid of m.producers) producers.add(pid);
         people.set(m.id, m.me);
         canShare = m.me.canShare;
         for (const p of m.peers as PeerState[]) {
@@ -308,6 +407,16 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
         announce();
         if (speakingNow) send({ type: "speaking", active: true });
         setStatus(m.peers.length ? "" : "Waiting for others. Use the add-person icon to share the link.");
+        if (m.recording && m.recording.active) {
+          recordingStartedAt = typeof m.recording.startedAt === "number" ? m.recording.startedAt : Date.now();
+          updateRecordingBadge(true, recordingStartedAt);
+          controls.setRecording(true);
+        }
+        if (Array.isArray(m.prodchat) && m.prodchat.length) {
+          workspace.setProdchatHistory(m.prodchat.map((x: any) => ({
+            id: x.id, name: x.name, text: x.text, at: x.createdAt, peerId: x.peerId,
+          })));
+        }
         refresh();
         break;
       }
@@ -315,6 +424,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
         people.set(m.peer.id, m.peer);
         makeTile(m.peer.id, false, new MediaStream(), m.peer.name);
         createPeer(m.peer, false);
+        // producers list comes from server welcome
         shareProducers(m.peer.id);
         setStatus("");
         refresh();
@@ -342,6 +452,47 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
         el(`tile-${m.id}`)?.classList.toggle("speaking", m.active === true);
         markSpeaking(m.id, m.active === true);
         break;
+      case "prodchat": {
+        if (m.message) {
+          workspace.addProdchat({
+            id: m.message.id,
+            name: m.message.name,
+            text: m.message.text,
+            at: m.message.createdAt,
+            peerId: m.message.peerId,
+          });
+        }
+        break;
+      }
+      case "moxie": {
+        if (m.event === "observation" && m.observation) {
+          workspace.addObservation(m.observation);
+        } else if (m.event === "observations") {
+          workspace.setObservations(m.observations || []);
+        } else if (m.event === "observation-error") {
+          toast(m.message || "Observation failed.", "error");
+        }
+        break;
+      }
+      case "role": {
+        const p = people.get(m.id) as any;
+        if (p) {
+          p.role = m.role;
+          p.producer = m.producer === true;
+          people.set(m.id, p);
+          if (m.producer === true || m.role === "producer") producers.add(m.id); else producers.delete(m.id);
+          refresh();
+          if (m.id === myId) toast(m.role === "producer" ? "You are now a producer." : "You are no longer a producer.", "success");
+        }
+        break;
+      }
+      case "recording": {
+        const active = !!m.active;
+        recordingStartedAt = active ? (typeof m.startedAt === "number" ? m.startedAt : Date.now()) : null;
+        updateRecordingBadge(active, recordingStartedAt);
+        controls.setRecording(active);
+        break;
+      }
       case "signal": {
         const rel = unwrap(m.data);
         if (rel) { handleRelay(m.from, rel); break; }
@@ -508,6 +659,8 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
 
   function cleanup() {
     closed = true;
+    if (recorder && recorder.state === "recording") { try { recorder.dispose(); } catch {} }
+    if (mixer) { try { mixer.close(); } catch {} mixer = null; }
     workspace.destroy();
     viewMenu.close();
     closeMoreMenu();
@@ -525,8 +678,12 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
     $("ended").hidden = false;
   }
 
-  function leave() {
-    moxie.dispose();
+  async function leave() {
+    if (recorder && recorder.state === "recording") { try { await stopRecording(); } catch {} }
+  if (mixer) { try { mixer.close(); } catch {} mixer = null; }
+  if (mixerPoll) { clearInterval(mixerPoll); mixerPoll = null; }
+  if (recordingBadgeTimer) { clearInterval(recordingBadgeTimer); recordingBadgeTimer = null; }
+  moxie.dispose();
     socket.close();
     cleanup();
     location.href = `/r/${roomId}`;
@@ -550,7 +707,7 @@ export function startMeeting(roomId: string, name: string, cam: MediaStream, con
       if (choice === "cancel") return;
       if (choice === "end") return host.end();
     }
-    leave();
+    await leave();
   };
 
   $("inviteBtn").onclick = openInvite;

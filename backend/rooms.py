@@ -7,14 +7,14 @@ from dataclasses import dataclass, field
 
 from fastapi import WebSocket
 
-from . import store
+from . import hub_client, store
 
 
 @dataclass
 class Peer:
     id: str
     name: str
-    role: str  # "host" or "guest", decided once on the server when the person joins
+    role: str  # "host", "producer" or "guest" — server-owned
     ws: WebSocket
     row: int   # this connection's row in the participants table
     cid: str = ""  # browser id, used to keep removed people out
@@ -22,10 +22,11 @@ class Peer:
     cam: bool = True
     sharing: bool = False
     can_share: bool = True
+    producer: bool = False  # server-owned; only host can flip
 
     def public(self) -> dict:
-        return {"id": self.id, "name": self.name, "role": self.role, "mic": self.mic, "cam": self.cam,
-                "sharing": self.sharing, "canShare": self.can_share}
+        return {"id": self.id, "name": self.name, "role": self.role, "producer": self.producer,
+                "mic": self.mic, "cam": self.cam, "sharing": self.sharing, "canShare": self.can_share}
 
 
 @dataclass
@@ -57,6 +58,12 @@ class Room:
         """Take someone out of the room, save their leave time and tell everyone. Safe to call twice."""
         if self.peers.pop(peer.id, None) is not None:
             store.participant_left(peer.row)
+            hub_client.enqueue_event(
+                self.id,
+                event_id=f"{self.id}:{peer.id}:leave",
+                event_type="participant.left",
+                payload={"external_person_id": f"{self.id}:{peer.name.lower()}"},
+            )
             await self.broadcast({"type": "peer-left", "id": peer.id})
 
 

@@ -7,6 +7,10 @@ MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "64000"))  # far larger t
 BACKUP_EVERY_SECONDS = 1800
 DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
+# Shared Data Hub integration. Leave unset to disable Hub sync entirely.
+HUB_URL = os.getenv("HUB_URL", "").rstrip("/")
+HUB_API_KEY = os.getenv("HUB_API_KEY", "")
+
 
 def ice_servers() -> list[dict]:
     servers: list[dict] = [{"urls": "stun:stun.l.google.com:19302"}]

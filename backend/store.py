@@ -3,6 +3,7 @@
 The database file is backend/data/studio.db (override with the STUDIO_DB environment variable).
 """
 import hashlib
+import json
 import os
 import sqlite3
 import threading
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 
 DB_PATH = Path(os.getenv("STUDIO_DB", Path(__file__).resolve().parent / "data" / "studio.db"))
+RECORDINGS_DIR = Path(os.getenv("STUDIO_RECORDINGS", str(DB_PATH.parent / "recordings")))
 _lock = threading.Lock()
 _db: sqlite3.Connection | None = None
 
@@ -23,8 +25,49 @@ CREATE TABLE IF NOT EXISTS participants (
 CREATE TABLE IF NOT EXISTS speaking (
   id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL,
   started_at INTEGER NOT NULL, ended_at INTEGER);
+CREATE TABLE IF NOT EXISTS hub_outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  sent_at INTEGER,
+  last_error TEXT);
 CREATE INDEX IF NOT EXISTS idx_part_room ON participants(room_id);
 CREATE INDEX IF NOT EXISTS idx_speak_part ON speaking(participant_id);
+CREATE TABLE IF NOT EXISTS recordings (
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  uploader_peer_id TEXT);
+CREATE INDEX IF NOT EXISTS idx_recordings_room ON recordings(room_id);
+CREATE TABLE IF NOT EXISTS producers (
+  room_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  granted_at INTEGER NOT NULL,
+  PRIMARY KEY (room_id, peer_id));
+CREATE INDEX IF NOT EXISTS idx_producers_room ON producers(room_id);
+CREATE TABLE IF NOT EXISTS prodchat (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  peer_name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_prodchat_room ON prodchat(room_id, id);
+CREATE TABLE IF NOT EXISTS moxie_observations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  requested_by_name TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  items_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_moxie_obs_room ON moxie_observations(room_id, id);
+CREATE INDEX IF NOT EXISTS idx_outbox_unsent ON hub_outbox(sent_at) WHERE sent_at IS NULL;
 """
 
 
@@ -39,6 +82,7 @@ def _hash(token: str) -> str:
 def init() -> None:
     global _db
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
     _db = sqlite3.connect(DB_PATH, check_same_thread=False)
     _db.row_factory = sqlite3.Row
     _db.executescript(SCHEMA)
@@ -144,3 +188,160 @@ def backup() -> Path:
         finally:
             dst.close()
     return target
+
+
+def outbox_enqueue(kind: str, payload: dict) -> int:
+    return _run(
+        "INSERT INTO hub_outbox (kind, payload, created_at) VALUES (?,?,?)",
+        (kind, json.dumps(payload, separators=(",", ":")), _now()),
+    ).lastrowid
+
+
+def outbox_pending(limit: int = 50) -> list[dict]:
+    with _lock:
+        rows = _db.execute(
+            "SELECT id, kind, payload, attempts FROM hub_outbox "
+            "WHERE sent_at IS NULL ORDER BY id LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def outbox_mark_sent(row_id: int, note: str | None) -> None:
+    _run("UPDATE hub_outbox SET sent_at=?, last_error=? WHERE id=?",
+         (_now(), note, row_id))
+
+
+def outbox_mark_failed(row_id: int, error: str) -> None:
+    _run("UPDATE hub_outbox SET attempts=attempts+1, last_error=? WHERE id=?",
+         (error[:500], row_id))
+
+def recording_dir_for(room_id: str) -> Path:
+    d = RECORDINGS_DIR / room_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def create_recording(room_id: str, recording_id: str, filename: str, mime_type: str,
+                     size_bytes: int, uploader_peer_id: str | None = None) -> None:
+    _run(
+        "INSERT INTO recordings (id,room_id,filename,mime_type,size_bytes,created_at,uploader_peer_id) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (recording_id, room_id, filename, mime_type, size_bytes, _now(), uploader_peer_id),
+    )
+
+
+def list_recordings(room_id: str) -> list[dict]:
+    with _lock:
+        rows = _db.execute(
+            "SELECT id, room_id, filename, mime_type, size_bytes, created_at, uploader_peer_id "
+            "FROM recordings WHERE room_id=? ORDER BY created_at DESC",
+            (room_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_recording(recording_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("SELECT * FROM recordings WHERE id=?", (recording_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_recording(recording_id: str) -> None:
+    _run("DELETE FROM recordings WHERE id=?", (recording_id,))
+
+
+def grant_producer(room_id: str, peer_id: str) -> None:
+    _run("INSERT OR IGNORE INTO producers (room_id,peer_id,granted_at) VALUES (?,?,?)",
+         (room_id, peer_id, _now()))
+
+
+def revoke_producer(room_id: str, peer_id: str) -> None:
+    _run("DELETE FROM producers WHERE room_id=? AND peer_id=?", (room_id, peer_id))
+
+
+def list_producers(room_id: str) -> set[str]:
+    with _lock:
+        rows = _db.execute("SELECT peer_id FROM producers WHERE room_id=?", (room_id,)).fetchall()
+    return {r["peer_id"] for r in rows}
+
+
+def add_prodchat(room_id: str, peer_id: str, peer_name: str, text: str) -> dict:
+    cur = _run(
+        "INSERT INTO prodchat (room_id,peer_id,peer_name,text,created_at) VALUES (?,?,?,?,?)",
+        (room_id, peer_id, peer_name, text, _now()),
+    )
+    return {
+        "id": cur.lastrowid,
+        "peerId": peer_id,
+        "name": peer_name,
+        "text": text,
+        "createdAt": _now(),
+    }
+
+
+def list_prodchat(room_id: str, limit: int = 200) -> list[dict]:
+    with _lock:
+        rows = _db.execute(
+            "SELECT id, peer_id, peer_name, text, created_at FROM prodchat "
+            "WHERE room_id=? ORDER BY id DESC LIMIT ?",
+            (room_id, limit),
+        ).fetchall()
+    rows = list(reversed(rows))
+    return [
+        {
+            "id": r["id"],
+            "peerId": r["peer_id"],
+            "name": r["peer_name"],
+            "text": r["text"],
+            "createdAt": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def add_observation(room_id: str, peer_id: str, peer_name: str,
+                    summary: str, items: list) -> dict:
+    import json
+    now = _now()
+    items_json = json.dumps(items)
+    cur = _run(
+        "INSERT INTO moxie_observations (room_id,requested_by,requested_by_name,summary,items_json,created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (room_id, peer_id, peer_name, summary, items_json, now),
+    )
+    return {
+        "id": cur.lastrowid,
+        "roomId": room_id,
+        "requestedBy": peer_id,
+        "requestedByName": peer_name,
+        "summary": summary,
+        "items": items,
+        "createdAt": now,
+    }
+
+
+def list_observations(room_id: str, limit: int = 50) -> list:
+    import json
+    with _lock:
+        rows = _db.execute(
+            "SELECT id, room_id, requested_by, requested_by_name, summary, items_json, created_at "
+            "FROM moxie_observations WHERE room_id=? ORDER BY id DESC LIMIT ?",
+            (room_id, limit),
+        ).fetchall()
+    out = []
+    for r in rows:
+        try:
+            items = json.loads(r["items_json"])
+        except (ValueError, TypeError):
+            items = []
+        out.append({
+            "id": r["id"],
+            "roomId": r["room_id"],
+            "requestedBy": r["requested_by"],
+            "requestedByName": r["requested_by_name"],
+            "summary": r["summary"],
+            "items": items,
+            "createdAt": r["created_at"],
+        })
+    return out

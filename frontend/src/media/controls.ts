@@ -21,6 +21,8 @@ export const icon = {
   notes: svg('<path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7"/>'),
   media: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 9l5 3-5 3z"/>'),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  record: svg('<circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>'),
+  recordStop: svg('<rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor"/>'),
 };
 
 function paint(b: HTMLButtonElement, ico: string, label: string) {
@@ -41,6 +43,9 @@ export function buildControls(root: HTMLElement) {
   const moxie = make("moxie", icon.spark, "Moxie AI");
   moxie.title = "Moxie AI";
   moxie.setAttribute("aria-pressed", "false");
+  const record = make("record", icon.record, "Record");
+  record.title = "Record";
+  record.setAttribute("aria-pressed", "false");
   const mic = make("mic", icon.mic, "Mute");
   const cam = make("cam", icon.cam, "Stop video");
   const share = make("share", icon.screen, "Share screen");
@@ -52,7 +57,7 @@ export function buildControls(root: HTMLElement) {
   const leave = make("leave", icon.leave, "Leave");
 
   return {
-    moxie, mic, cam, share, people, more, leave,
+    moxie, record, mic, cam, share, people, more, leave,
     setMic(on: boolean) {
       mic.classList.toggle("off", !on);
       paint(mic, on ? icon.mic : icon.micOff, on ? "Mute" : "Unmute");
@@ -60,6 +65,11 @@ export function buildControls(root: HTMLElement) {
     setCam(on: boolean) {
       cam.classList.toggle("off", !on);
       paint(cam, on ? icon.cam : icon.camOff, on ? "Stop video" : "Start video");
+    },
+    setRecording(on: boolean) {
+      record.classList.toggle("recording", on);
+      paint(record, on ? icon.recordStop : icon.record, on ? "Stop recording" : "Record");
+      record.setAttribute("aria-pressed", String(on));
     },
     setShare(sharing: boolean, allowed: boolean) {
       share.classList.toggle("on", sharing);

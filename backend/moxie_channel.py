@@ -15,7 +15,7 @@ from typing import Any
 
 from .moxie_bridge import MoxieBridgeError, handle_host_instruction, moxie_status
 
-AUTHORIZED_ROLES = {"host"}  # add "producer" once the server owns that role
+AUTHORIZED_ROLES = {"host", "producer"}
 MAX_PROMPT_CHARS = 500
 MAX_ID_CHARS = 64
 MAX_HISTORY = 100
@@ -97,9 +97,61 @@ async def _answer(room: Any, room_id: str, chat: _RoomChat, turn: dict[str, Any]
         await _send_authorized(room, {"type": "moxie", "event": "message", "message": reply})
 
 
+
+async def _observe(room: Any, room_id: str, peer: Any) -> None:
+    """Build context from prodchat, ask Moxie for observations, persist and broadcast."""
+    from . import store as _store
+
+    OBSERVE_INSTRUCTION = (
+        "Observe this live podcast production chat and report up to 5 short "
+        "observations for the production team. Each observation must be one "
+        "sentence: a concrete fact, a suggested question, or a production tip. "
+        "No duplicate points. Do not propose actions. Return JSON: "
+        '{"summary": "one-line context", "items": [{"text": "..."}]}'
+    )
+
+    rows = _store.list_prodchat(room_id, limit=20)
+    if not rows:
+        await _send(room, peer, {"type": "moxie", "event": "observation-error",
+                                 "code": "nothing_to_observe",
+                                 "message": "No production chat yet. Start chatting first."})
+        return
+
+    turns = [{"role": "production", "text": f"[{r.get('name', '?')}] {r.get('text', '')}"}
+             for r in rows]
+
+    chat = _chat(room_id)
+    async with chat.lock:
+        try:
+            result = await handle_host_instruction(
+                room_id=room_id, instruction=OBSERVE_INSTRUCTION, recent_turns=turns)
+        except MoxieBridgeError as error:
+            await _send(room, peer, {"type": "moxie", "event": "observation-error",
+                                     "code": error.code, "message": error.message})
+            return
+        except Exception:
+            await _send(room, peer, {"type": "moxie", "event": "observation-error",
+                                     "code": "internal_error",
+                                     "message": "Observation failed."})
+            return
+
+    summary = (result.get("summary") or "").strip()
+    items = result.get("items") or []
+    if not summary and not items:
+        await _send(room, peer, {"type": "moxie", "event": "observation-error",
+                                 "code": "empty_observation",
+                                 "message": "Moxie had nothing to report."})
+        return
+
+    saved = _store.add_observation(
+        room_id, getattr(peer, "id", "?"), getattr(peer, "name", "?"), summary, items)
+    await _send_authorized(room, {"type": "moxie", "event": "observation",
+                                  "observation": saved})
+
+
 async def handle(room: Any, room_id: str, peer: Any, msg: dict[str, Any]) -> None:
     if not is_authorized(peer):
-        return await _error(room, peer, "forbidden", "Moxie is private to the host.")
+        return await _error(room, peer, "forbidden", "Moxie is private to the host and producer.")
     action = msg.get("action")
     chat = _chat(room_id)
     if action == "history":
@@ -107,6 +159,15 @@ async def handle(room: Any, room_id: str, peer: Any, msg: dict[str, Any]) -> Non
     if action == "status":
         status = await moxie_status()
         return await _send(room, peer, {"type": "moxie", "event": "status", **status})
+    if action == "observations":
+        from . import store as _store
+        return await _send(room, peer, {"type": "moxie", "event": "observations",
+                                        "observations": _store.list_observations(room_id)})
+    if action == "observe":
+        task = asyncio.create_task(_observe(room, room_id, peer))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+        return
     if action != "ask":
         return await _error(room, peer, "unknown_action", "Unknown Moxie action.")
 

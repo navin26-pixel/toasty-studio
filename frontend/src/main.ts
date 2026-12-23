@@ -1,3 +1,4 @@
+import "./history/history-ui";
 ﻿import "@fontsource-variable/inter";
 import "./styles/theme.css";
 import "./styles/app.css";
